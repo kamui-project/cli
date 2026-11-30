@@ -129,6 +129,11 @@ kamui projects list -o json
 | `kamui apps create` | Create a new app (dynamic or static) |
 | `kamui apps delete <id>` | Delete an app |
 
+For GitHub web server apps, new environment variables are runtime-only by default.
+Pair `--env SITE_LANGUAGE=ja` with `--build-env SITE_LANGUAGE=true` during creation to make that key available to setup and build code.
+Run `kamui apps build-env APP_ID` to list key names and build access.
+Use `kamui apps build-env APP_ID --set SITE_LANGUAGE=false` to change access and redeploy. Stored values remain available at runtime.
+
 The `apps create` command supports two app types:
 - **Dynamic app** - Server-side applications (Node.js, Go, Python)
 - **Static app (GitHub)** - Static sites from GitHub repository

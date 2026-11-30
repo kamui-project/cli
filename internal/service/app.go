@@ -106,6 +106,7 @@ func (s *appService) CreateApp(ctx context.Context, input *iface.CreateAppInput)
 		AppDisplayName:      input.DisplayName,
 		Replicas:            input.Replicas,
 		EnvVars:             input.EnvVars,
+		BuildEnvVars:        input.BuildEnvVars,
 		PreCommand:          input.PreCommand,
 		StartCommand:        input.StartCommand,
 		SetupCommand:        input.SetupCommand,
@@ -249,4 +250,12 @@ func (s *appService) CreateStaticApp(ctx context.Context, input *iface.CreateSta
 		ID:   resp.AppID,
 		Name: input.AppName,
 	}, nil
+}
+
+func (s *appService) BuildEnv(ctx context.Context, id string, changes map[string]bool) (map[string]bool, bool, error) {
+	client, err := s.getAPIClient(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	return client.BuildEnv(ctx, id, changes)
 }
