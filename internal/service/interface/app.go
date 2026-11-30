@@ -36,6 +36,7 @@ type CreateAppInput struct {
 	Replicas        int
 	AppSpecType     string
 	EnvVars         map[string]string
+	BuildEnvVars    map[string]bool
 	HealthCheckPath string
 	DatabaseID      string
 }
@@ -89,6 +90,9 @@ type UpdateStaticAppInput struct {
 
 // AppService defines the interface for app operations
 type AppService interface {
+	// BuildEnv reads the current build flags or updates the named keys and queues a deployment.
+	BuildEnv(context.Context, string, map[string]bool) (map[string]bool, bool, error)
+
 	// GetInstallations returns all GitHub App installations for the user
 	GetInstallations(ctx context.Context) ([]Installation, error)
 

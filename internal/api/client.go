@@ -189,6 +189,7 @@ type CreateAppRequest struct {
 	AppDisplayName      string            `json:"app_display_name,omitempty"`
 	Replicas            int               `json:"replicas"`
 	EnvVars             map[string]string `json:"env_vars"`
+	BuildEnvVars        map[string]bool   `json:"build_env_vars,omitempty"`
 	PreCommand          string            `json:"pre_command"`
 	StartCommand        string            `json:"start_command"`
 	SetupCommand        string            `json:"setup_command"`

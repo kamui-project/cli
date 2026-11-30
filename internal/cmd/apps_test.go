@@ -15,6 +15,7 @@ import (
 
 // MockAppService is a mock implementation of iface.AppService
 type MockAppService struct {
+	buildEnv             func(context.Context, string, map[string]bool) (map[string]bool, bool, error)
 	GetInstallationsFunc func(ctx context.Context) ([]iface.Installation, error)
 	GetBranchesFunc      func(ctx context.Context, owner, repo string) ([]iface.Branch, error)
 	CreateAppFunc        func(ctx context.Context, input *iface.CreateAppInput) (*iface.CreateAppOutput, error)
@@ -564,5 +565,70 @@ func TestProjectsDeleteCommand_Run(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func (m *MockAppService) BuildEnv(ctx context.Context, id string, flags map[string]bool) (map[string]bool, bool, error) {
+	return m.buildEnv(ctx, id, flags)
+}
+
+func TestBuildEnvCommand(t *testing.T) {
+	root := NewRootCommand()
+	app := &MockAppService{buildEnv: func(_ context.Context, id string, flags map[string]bool) (map[string]bool, bool, error) {
+		if id != "app" || len(flags) != 2 || !flags["SITE"] || flags["COLOR"] {
+			t.Fatalf("unexpected %s %v", id, flags)
+		}
+		return flags, true, nil
+	}}
+	root.SetContainer(di.NewContainerWithAllServices(&MockAuthService{}, &MockProjectService{}, app))
+	cmd := NewAppsCommand(root).Command()
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+	var notices bytes.Buffer
+	cmd.SetErr(&notices)
+	cmd.SetArgs([]string{"build-env", "app", "--set", "SITE=true", "--set", "COLOR=false"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if buf.String() != "COLOR=false\nSITE=true\n" || notices.String() != "Deployment queued.\n" {
+		t.Fatal(buf.String())
+	}
+	buf.Reset()
+	notices.Reset()
+	root.Command().SetOut(&buf)
+	root.Command().SetErr(&notices)
+	root.Command().SetArgs([]string{"apps", "build-env", "app", "-o", "json", "--set", "SITE=true", "--set", "COLOR=false"})
+	if err := root.Command().Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if buf.String() != "{\"COLOR\":false,\"SITE\":true}\n" || notices.String() != "Deployment queued.\n" {
+		t.Fatalf("stdout %q stderr %q", buf.String(), notices.String())
+	}
+
+	for _, invalid := range [][]string{{"BAD"}, {"BAD=dummy-do-not-echo"}, {"DUP=true", "DUP=false"}} {
+		if _, err := parseBuildFlags(invalid); err == nil || strings.Contains(err.Error(), "dummy-do-not-echo") {
+			t.Fatal("invalid setting accepted or echoed")
+		}
+	}
+}
+
+func TestCreateAppWithBuildEnvFlags(t *testing.T) {
+	root := NewRootCommand()
+	projects := &MockProjectService{ListProjectsFunc: func(context.Context) ([]iface.Project, error) {
+		return []iface.Project{{ID: "project", Name: "demo"}}, nil
+	}}
+	created := false
+	app := &MockAppService{CreateAppFunc: func(_ context.Context, input *iface.CreateAppInput) (*iface.CreateAppOutput, error) {
+		created = true
+		if len(input.EnvVars) != 2 || len(input.BuildEnvVars) != 1 || !input.BuildEnvVars["SITE"] || input.EnvVars["OTHER"] != "dummy-runtime" {
+			t.Fatal("unexpected build settings")
+		}
+		return &iface.CreateAppOutput{ID: "app", Name: "demo"}, nil
+	}}
+	root.SetContainer(di.NewContainerWithAllServices(&MockAuthService{}, projects, app))
+	cmd := NewAppsCommand(root).Command()
+	cmd.SetArgs([]string{"create", "--project", "demo", "--name", "demo", "--language", "node", "--start-command", "npm start", "--owner", "demo", "--owner-type", "User", "--repo", "demo", "--env", "SITE=dummy-build", "--env", "OTHER=dummy-runtime", "--build-env", "SITE=true"})
+	if err := cmd.Execute(); err != nil || !created {
+		t.Fatal("create failed", err)
 	}
 }

@@ -43,6 +43,7 @@ APIs, or any other containerized applications.`,
 	// Add subcommands
 	a.cmd.AddCommand(a.createCmd.Command())
 	a.cmd.AddCommand(a.listCmd.Command())
+	a.cmd.AddCommand(newBuildEnvCommand(a))
 	a.cmd.AddCommand(a.deleteCmd.Command())
 
 	return a
@@ -80,6 +81,7 @@ type AppsCreateCommand struct {
 	appSpecType         string
 	databaseID          string
 	envVars             []string
+	buildEnv            []string
 	nonInteractive      bool
 }
 
@@ -125,6 +127,7 @@ Examples:
 	c.cmd.Flags().StringVar(&c.appSpecType, "app-spec", "", "App spec type: nano, small, medium, large")
 	c.cmd.Flags().StringVar(&c.databaseID, "database-id", "", "Database ID to attach")
 	c.cmd.Flags().StringArrayVar(&c.envVars, "env", nil, "Environment variable KEY=VALUE (repeatable)")
+	c.cmd.Flags().StringArrayVar(&c.buildEnv, "build-env", nil, "Build-time access for a registered --env key, KEY=true|false (repeatable; defaults to false)")
 	c.cmd.Flags().BoolVar(&c.nonInteractive, "non-interactive", false, "Fail instead of prompting when required flags are missing")
 
 	return c
@@ -246,7 +249,7 @@ func (c *AppsCreateCommand) hasCreateFlags() bool {
 		c.replicas != 0 ||
 		c.appSpecType != "" ||
 		c.databaseID != "" ||
-		len(c.envVars) > 0
+		len(c.envVars) > 0 || len(c.buildEnv) > 0
 }
 
 func (c *AppsCreateCommand) createDynamicAppWithFlags(cmd *cobra.Command, project iface.Project, appService iface.AppService) error {
@@ -321,6 +324,18 @@ func (c *AppsCreateCommand) createDynamicAppWithFlags(cmd *cobra.Command, projec
 		return err
 	}
 
+	buildFlags, err := parseBuildFlags(c.buildEnv)
+	if err != nil {
+		return err
+	}
+	if len(buildFlags) > 0 && deployType != "github" {
+		return fmt.Errorf("--build-env requires a GitHub app")
+	}
+	for key := range buildFlags {
+		if _, ok := envVars[key]; !ok {
+			return fmt.Errorf("--build-env requires a matching --env key")
+		}
+	}
 	fmt.Printf("Using project: %s\n", project.Name)
 	fmt.Println("\nCreating application...")
 
@@ -341,6 +356,7 @@ func (c *AppsCreateCommand) createDynamicAppWithFlags(cmd *cobra.Command, projec
 		Replicas:        replicas,
 		AppSpecType:     appSpecType,
 		EnvVars:         envVars,
+		BuildEnvVars:    buildFlags,
 		DatabaseID:      c.databaseID,
 	}
 
@@ -546,6 +562,7 @@ func (c *AppsCreateCommand) createDynamicApp(cmd *cobra.Command, project iface.P
 
 	// Step 9: Environment variables
 	envVars := make(map[string]string)
+	buildFlags := make(map[string]bool)
 	var addEnvVars bool
 	if err := survey.AskOne(&survey.Confirm{
 		Message: "Add environment variables?",
@@ -575,6 +592,13 @@ func (c *AppsCreateCommand) createDynamicApp(cmd *cobra.Command, project iface.P
 			}
 
 			envVars[envKey] = envValue
+			if deployType == "github" {
+				var allow bool
+				if err := survey.AskOne(&survey.Confirm{Message: fmt.Sprintf("Allow setup and build code to use %s?", envKey), Default: false}, &allow); err != nil {
+					return err
+				}
+				buildFlags[envKey] = allow
+			}
 		}
 	}
 
@@ -635,6 +659,7 @@ func (c *AppsCreateCommand) createDynamicApp(cmd *cobra.Command, project iface.P
 		HealthCheckPath: healthCheckPath,
 		Replicas:        replicas,
 		EnvVars:         envVars,
+		BuildEnvVars:    buildFlags,
 		DatabaseID:      databaseID,
 	}
 
