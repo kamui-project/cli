@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -39,6 +40,12 @@ func newBuildEnvCommand(parent *AppsCommand) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if changed {
+				fmt.Fprintln(cmd.ErrOrStderr(), "Deployment queued.")
+			}
+			if resolveOutputFormat(cmd) == "json" {
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(state)
+			}
 			keys := make([]string, 0, len(state))
 			for key := range state {
 				keys = append(keys, key)
@@ -46,9 +53,6 @@ func newBuildEnvCommand(parent *AppsCommand) *cobra.Command {
 			sort.Strings(keys)
 			for _, key := range keys {
 				fmt.Fprintf(cmd.OutOrStdout(), "%s=%t\n", key, state[key])
-			}
-			if changed {
-				fmt.Fprintln(cmd.OutOrStdout(), "Deployment queued.")
 			}
 			return nil
 		},

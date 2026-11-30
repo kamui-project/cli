@@ -584,13 +584,27 @@ func TestBuildEnvCommand(t *testing.T) {
 	cmd := NewAppsCommand(root).Command()
 	var buf bytes.Buffer
 	cmd.SetOut(&buf)
+	var notices bytes.Buffer
+	cmd.SetErr(&notices)
 	cmd.SetArgs([]string{"build-env", "app", "--set", "SITE=true", "--set", "COLOR=false"})
 	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	if buf.String() != "COLOR=false\nSITE=true\nDeployment queued.\n" {
+	if buf.String() != "COLOR=false\nSITE=true\n" || notices.String() != "Deployment queued.\n" {
 		t.Fatal(buf.String())
 	}
+	buf.Reset()
+	notices.Reset()
+	root.Command().SetOut(&buf)
+	root.Command().SetErr(&notices)
+	root.Command().SetArgs([]string{"apps", "build-env", "app", "-o", "json", "--set", "SITE=true", "--set", "COLOR=false"})
+	if err := root.Command().Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if buf.String() != "{\"COLOR\":false,\"SITE\":true}\n" || notices.String() != "Deployment queued.\n" {
+		t.Fatalf("stdout %q stderr %q", buf.String(), notices.String())
+	}
+
 	for _, invalid := range [][]string{{"BAD"}, {"BAD=dummy-do-not-echo"}, {"DUP=true", "DUP=false"}} {
 		if _, err := parseBuildFlags(invalid); err == nil || strings.Contains(err.Error(), "dummy-do-not-echo") {
 			t.Fatal("invalid setting accepted or echoed")
