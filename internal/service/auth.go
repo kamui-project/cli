@@ -2,8 +2,13 @@ package service
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/kamui-project/kamui-cli/internal/auth"
 	"github.com/kamui-project/kamui-cli/internal/config"
@@ -41,30 +46,35 @@ func (s *authService) Login(ctx context.Context) error {
 		return fmt.Errorf("failed to get API URL: %w", err)
 	}
 
-	// Create OAuth flow. Login() always performs a fresh DCR — we no longer
-	// reuse stored client credentials across logins.
+	cfg, err := s.configManager.Load()
+	if err != nil {
+		return err
+	}
+	// Persist before opening the browser so retries use the same identity even
+	// if the server commits the exchange but the response is lost.
+	if cfg.ConnectionSecret == "" {
+		var secret [32]byte
+		if _, err := rand.Read(secret[:]); err != nil {
+			return err
+		}
+		cfg.ConnectionSecret = hex.EncodeToString(secret[:])
+		if err := s.configManager.Save(cfg); err != nil {
+			return err
+		}
+	}
+	// Each issuer gets a separate opaque key. The local seed never leaves disk.
+	mac := hmac.New(sha256.New, []byte(cfg.ConnectionSecret))
+	mac.Write([]byte(apiURL))
 	oauthFlow := auth.NewOAuthFlow(apiURL)
-
-	result, err := oauthFlow.Login(ctx)
+	result, err := oauthFlow.Login(ctx, hex.EncodeToString(mac.Sum(nil)))
 	if err != nil {
 		return fmt.Errorf("authentication failed: %w", err)
 	}
-
-	// Save the freshly-minted client credentials. They're needed for token
-	// refresh (until the next login overwrites them).
 	creds := oauthFlow.GetClientCredentials()
-	if creds != nil {
-		if err := s.configManager.SaveClientCredentials(creds.ClientID, creds.ClientSecret); err != nil {
-			return fmt.Errorf("failed to save client credentials: %w", err)
-		}
-	}
-
-	// Save tokens
-	if err := s.configManager.SaveTokens(result.AccessToken, result.RefreshToken, result.ExpiresIn); err != nil {
-		return fmt.Errorf("failed to save credentials: %w", err)
-	}
-
-	return nil
+	cfg.ClientID, cfg.ClientSecret = creds.ClientID, creds.ClientSecret
+	cfg.AccessToken, cfg.RefreshToken = result.AccessToken, result.RefreshToken
+	cfg.ExpiresAt = time.Now().Add(time.Duration(result.ExpiresIn) * time.Second)
+	return s.configManager.Save(cfg)
 }
 
 // Logout revokes server-side tokens (RFC 7009) then clears local credentials.

@@ -27,6 +27,9 @@ const (
 
 // Config represents the CLI configuration stored on disk
 type Config struct {
+	// ConnectionSecret identifies this CLI configuration across logins and logouts.
+	ConnectionSecret string `json:"connection_secret,omitempty"`
+
 	// AccessToken is the OAuth access token for API authentication
 	AccessToken string `json:"access_token,omitempty"`
 
