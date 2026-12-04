@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/kamui-project/kamui-cli/internal/auth"
 	"github.com/kamui-project/kamui-cli/internal/config"
@@ -41,30 +42,24 @@ func (s *authService) Login(ctx context.Context) error {
 		return fmt.Errorf("failed to get API URL: %w", err)
 	}
 
-	// Create OAuth flow. Login() always performs a fresh DCR — we no longer
-	// reuse stored client credentials across logins.
+	cfg, err := s.configManager.Load()
+	if err != nil {
+		return err
+	}
+	key, err := s.configManager.ConnectionKey(apiURL)
+	if err != nil {
+		return fmt.Errorf("failed to load CLI connection key: %w", err)
+	}
 	oauthFlow := auth.NewOAuthFlow(apiURL)
-
-	result, err := oauthFlow.Login(ctx)
+	result, err := oauthFlow.Login(ctx, key)
 	if err != nil {
 		return fmt.Errorf("authentication failed: %w", err)
 	}
-
-	// Save the freshly-minted client credentials. They're needed for token
-	// refresh (until the next login overwrites them).
 	creds := oauthFlow.GetClientCredentials()
-	if creds != nil {
-		if err := s.configManager.SaveClientCredentials(creds.ClientID, creds.ClientSecret); err != nil {
-			return fmt.Errorf("failed to save client credentials: %w", err)
-		}
-	}
-
-	// Save tokens
-	if err := s.configManager.SaveTokens(result.AccessToken, result.RefreshToken, result.ExpiresIn); err != nil {
-		return fmt.Errorf("failed to save credentials: %w", err)
-	}
-
-	return nil
+	cfg.ClientID, cfg.ClientSecret = creds.ClientID, creds.ClientSecret
+	cfg.AccessToken, cfg.RefreshToken = result.AccessToken, result.RefreshToken
+	cfg.ExpiresAt = time.Now().Add(time.Duration(result.ExpiresIn) * time.Second)
+	return s.configManager.Save(cfg)
 }
 
 // Logout revokes server-side tokens (RFC 7009) then clears local credentials.

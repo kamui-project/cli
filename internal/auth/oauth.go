@@ -141,7 +141,7 @@ func (o *OAuthFlow) RegisterClient(ctx context.Context, redirectURI string) (*Cl
 // Login performs the OAuth login flow
 // It starts a local server, opens the browser for authentication,
 // and waits for the callback with the authorization code
-func (o *OAuthFlow) Login(ctx context.Context) (*OAuthResult, error) {
+func (o *OAuthFlow) Login(ctx context.Context, connectionKey string) (*OAuthResult, error) {
 	// Find an available port first (needed for redirect URI)
 	port, err := o.findAvailablePort()
 	if err != nil {
@@ -194,7 +194,7 @@ func (o *OAuthFlow) Login(ctx context.Context) (*OAuthResult, error) {
 	select {
 	case code := <-codeChan:
 		// Exchange the code for tokens
-		return o.exchangeCodeForTokens(ctx, code, redirectURI)
+		return o.exchangeCodeForTokens(ctx, code, redirectURI, connectionKey)
 	case err := <-errChan:
 		return nil, err
 	case <-ctx.Done():
@@ -384,8 +384,8 @@ func (o *OAuthFlow) buildAuthURL(redirectURI, state string) string {
 }
 
 // exchangeCodeForTokens exchanges the authorization code for tokens
-func (o *OAuthFlow) exchangeCodeForTokens(ctx context.Context, code, redirectURI string) (*OAuthResult, error) {
-	tokenURL := o.apiURL + "/oauth/token"
+func (o *OAuthFlow) exchangeCodeForTokens(ctx context.Context, code, redirectURI, connectionKey string) (*OAuthResult, error) {
+	tokenURL := o.apiURL + "/oauth/token/setting"
 
 	data := url.Values{}
 	data.Set("grant_type", "authorization_code")
@@ -402,9 +402,12 @@ func (o *OAuthFlow) exchangeCodeForTokens(ctx context.Context, code, redirectURI
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set(kamuiClientTypeHeader, kamuiClientTypeCLI)
+	req.Header.Set("X-Kamui-Connection-Key", connectionKey)
 	clientinfo.SetVersionHeader(req)
 
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("token exchange request failed: %w", err)

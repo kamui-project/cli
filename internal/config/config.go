@@ -3,6 +3,10 @@
 package config
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -110,17 +114,41 @@ func (m *Manager) Load() (*Config, error) {
 
 // Save writes the configuration to disk
 func (m *Manager) Save(config *Config) error {
-	// Ensure the config directory exists
-	configDir := filepath.Dir(m.configPath)
-	if err := os.MkdirAll(configDir, 0700); err != nil {
-		return err
-	}
-
 	data, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
 		return err
 	}
+	return writePrivateFile(m.configPath, data)
+}
 
+// ConnectionKey derives an issuer-specific key while the caller holds LockAuth.
+// Older CLI processes can rewrite config.json, so keep the seed beside it.
+func (m *Manager) ConnectionKey(issuer string) (string, error) {
+	path := m.configPath + ".connection-seed"
+	seed, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		seed = make([]byte, 32)
+		if _, err := rand.Read(seed); err != nil {
+			return "", err
+		}
+		err = writePrivateFile(path, seed)
+	}
+	if err != nil {
+		return "", err
+	}
+	if len(seed) != 32 {
+		return "", errors.New("invalid CLI connection seed")
+	}
+	mac := hmac.New(sha256.New, seed)
+	mac.Write([]byte(issuer))
+	return hex.EncodeToString(mac.Sum(nil)), nil
+}
+
+func writePrivateFile(path string, data []byte) error {
+	configDir := filepath.Dir(path)
+	if err := os.MkdirAll(configDir, 0700); err != nil {
+		return err
+	}
 	// Publish atomically so another CLI process never reads half a token refresh.
 	f, err := os.CreateTemp(configDir, ".config-*")
 	if err != nil {
@@ -134,7 +162,7 @@ func (m *Manager) Save(config *Config) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), m.configPath)
+	return os.Rename(f.Name(), path)
 }
 
 // Clear removes all authentication data from the config
