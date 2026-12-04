@@ -2,10 +2,6 @@ package service
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -50,23 +46,12 @@ func (s *authService) Login(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// Persist before opening the browser so retries use the same identity even
-	// if the server commits the exchange but the response is lost.
-	if cfg.ConnectionSecret == "" {
-		var secret [32]byte
-		if _, err := rand.Read(secret[:]); err != nil {
-			return err
-		}
-		cfg.ConnectionSecret = hex.EncodeToString(secret[:])
-		if err := s.configManager.Save(cfg); err != nil {
-			return err
-		}
+	key, err := s.configManager.ConnectionKey(apiURL)
+	if err != nil {
+		return fmt.Errorf("failed to load CLI connection key: %w", err)
 	}
-	// Each issuer gets a separate opaque key. The local seed never leaves disk.
-	mac := hmac.New(sha256.New, []byte(cfg.ConnectionSecret))
-	mac.Write([]byte(apiURL))
 	oauthFlow := auth.NewOAuthFlow(apiURL)
-	result, err := oauthFlow.Login(ctx, hex.EncodeToString(mac.Sum(nil)))
+	result, err := oauthFlow.Login(ctx, key)
 	if err != nil {
 		return fmt.Errorf("authentication failed: %w", err)
 	}
