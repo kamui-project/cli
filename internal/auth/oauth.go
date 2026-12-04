@@ -385,11 +385,10 @@ func (o *OAuthFlow) buildAuthURL(redirectURI, state string) string {
 
 // exchangeCodeForTokens exchanges the authorization code for tokens
 func (o *OAuthFlow) exchangeCodeForTokens(ctx context.Context, code, redirectURI, connectionKey string) (*OAuthResult, error) {
-	tokenURL := o.apiURL + "/oauth/token"
+	tokenURL := o.apiURL + "/oauth/token/setting"
 
 	data := url.Values{}
 	data.Set("grant_type", "authorization_code")
-	data.Set("kamui_connection_key", connectionKey)
 	data.Set("code", code)
 	data.Set("redirect_uri", redirectURI)
 	data.Set("client_id", o.clientID)
@@ -403,6 +402,7 @@ func (o *OAuthFlow) exchangeCodeForTokens(ctx context.Context, code, redirectURI
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set(kamuiClientTypeHeader, kamuiClientTypeCLI)
+	req.Header.Set("X-Kamui-Connection-Key", connectionKey)
 	clientinfo.SetVersionHeader(req)
 
 	client := &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
