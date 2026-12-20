@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -83,19 +85,41 @@ func (s *databaseService) Connect(ctx context.Context, projectAndDB string) erro
 		return fmt.Errorf("failed to get external connection info: %w", err)
 	}
 
-	identity, err := localtls.LoadOrCreate(ctx)
+	provider := NewDatabasePermitProvider(s.configManager, s.authService, db.ID)
+	target, err := provider(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("database access unavailable: %w", err)
 	}
-	// Reuse the daemon listener for this database when it is available.
+	host := "127.0.0.1"
+	var caFile string
 	var port int
-	if entry := findDaemonEntryForDB(db.ID); entry != nil && daemon.IsAlive(entry.CloudflaredPID) {
-		port = entry.LocalPort
-	} else {
-		provider := NewDatabasePermitProvider(s.configManager, s.authService, db.ID)
-		if _, err := provider(ctx); err != nil {
-			return fmt.Errorf("database access unavailable: %w", err)
+	var localTLS *tls.Config
+	cnpg := target.TLSServerName == "pg-"+db.ID+"-rw."+project.ID+".svc"
+	if cnpg {
+		// A split TLS session presents the wrong certificate to SCRAM-PLUS.
+		// Use a dedicated listener even when a local daemon is running.
+		dir, err := os.MkdirTemp("", "kamui-db-ca-*")
+		if err != nil {
+			return err
 		}
+		defer os.RemoveAll(dir)
+		host = target.TLSServerName
+		caFile = filepath.Join(dir, "ca.pem")
+		if err := os.WriteFile(caFile, []byte(target.TLSCACert), 0600); err != nil {
+			return err
+		}
+	} else {
+		identity, err := localtls.LoadOrCreate(ctx)
+		if err != nil {
+			return err
+		}
+		caFile = identity.CertificateFile
+		if entry := findDaemonEntryForDB(db.ID); entry != nil && daemon.IsAlive(entry.CloudflaredPID) {
+			port = entry.LocalPort
+		}
+		localTLS = identity.ServerConfig
+	}
+	if port == 0 {
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			return err
@@ -104,7 +128,12 @@ func (s *databaseService) Connect(ctx context.Context, projectAndDB string) erro
 		tunnelCtx, cancel := context.WithCancel(ctx)
 		done := make(chan error, 1)
 		go func() {
-			done <- dbaccess.Serve(tunnelCtx, listener, provider, identity.ServerConfig, func(err error) { fmt.Fprintln(os.Stderr, err) })
+			report := func(err error) { fmt.Fprintln(os.Stderr, err) }
+			if cnpg {
+				done <- dbaccess.ServePSQL(tunnelCtx, listener, provider, target, report)
+			} else {
+				done <- dbaccess.Serve(tunnelCtx, listener, provider, localTLS, report)
+			}
 		}()
 		defer func() { cancel(); listener.Close(); <-done }()
 	}
@@ -121,15 +150,15 @@ func (s *databaseService) Connect(ctx context.Context, projectAndDB string) erro
 			"(macOS: `brew install libpq && brew link --force libpq`, Linux: `apt install postgresql-client`)")
 	}
 	psqlCmd := exec.CommandContext(ctx, psql,
-		"-h", "127.0.0.1",
+		"-h", host,
 		"-p", fmt.Sprintf("%d", port),
 		"-U", conn.User,
-		"-d", "dbname="+quoteLibpqParameter(conn.Database)+" hostaddr=127.0.0.1 sslmode=verify-full sslrootcert="+quoteLibpqParameter(identity.CertificateFile)+" gssencmode=disable",
+		"-d", "dbname="+quoteLibpqParameter(conn.Database)+" hostaddr=127.0.0.1 sslmode=verify-full sslrootcert="+quoteLibpqParameter(caFile)+" gssencmode=disable",
 	)
 	psqlCmd.Stdin = os.Stdin
 	psqlCmd.Stdout = os.Stdout
 	psqlCmd.Stderr = os.Stderr
-	psqlCmd.Env = append(os.Environ(), "PGPASSWORD="+conn.Password, "PGSSLMODE=verify-full", "PGSSLROOTCERT="+identity.CertificateFile, "PGGSSENCMODE=disable")
+	psqlCmd.Env = append(os.Environ(), "PGPASSWORD="+conn.Password, "PGSSLMODE=verify-full", "PGSSLROOTCERT="+caFile, "PGGSSENCMODE=disable")
 
 	fmt.Fprintf(os.Stderr, "Opening %s/%s as %s. Type \\q to exit.\n", project.Name, db.Name, conn.User)
 	return psqlCmd.Run()

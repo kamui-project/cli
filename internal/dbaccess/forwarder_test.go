@@ -125,7 +125,7 @@ func startForward(t *testing.T, p Provider, d *websocket.Dialer) (net.Conn, <-ch
 	local, cli := net.Pipe()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { defer cli.Close(); done <- forwardWithDialer(ctx, cli, p, d, nil) }()
+	go func() { defer cli.Close(); done <- forwardWithDialer(ctx, cli, p, d, nil, nil) }()
 	t.Cleanup(func() { cancel(); local.Close() })
 	local.SetDeadline(time.Now().Add(8 * time.Second))
 	return local, done
@@ -252,5 +252,55 @@ func TestPermitValidation(t *testing.T) {
 	}
 	if err := base.Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPSQLUsesDatabaseCertificate(t *testing.T) {
+	cert, ca := testCertificate(t)
+	server, dialer, _, _ := testTransport(t, cert)
+	target := permitFor(server, ca)
+	target.ExpiresAt = time.Now().Add(time.Minute)
+	local, cli := net.Pipe()
+	defer local.Close()
+	local.SetDeadline(time.Now().Add(5 * time.Second))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	provider := func(context.Context) (*Permit, error) { return target, nil }
+	go func() {
+		defer cli.Close()
+		forwardWithDialer(ctx, cli, provider, dialer, nil, target)
+	}()
+	if _, err := local.Write([]byte{0, 0, 0, 8, 4, 210, 22, 47}); err != nil {
+		t.Fatal(err)
+	}
+	var answer [1]byte
+	if _, err := io.ReadFull(local, answer[:]); err != nil || answer[0] != 'S' {
+		t.Fatalf("TLS unavailable: %v", err)
+	}
+	_, config, err := target.validate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := tls.Client(local, config)
+	if err := client.HandshakeContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(client.ConnectionState().PeerCertificates[0].Raw, cert.Certificate[0]) {
+		t.Fatal("psql did not see the database certificate")
+	}
+	exchange(t, client, []byte("query"))
+}
+
+func TestPSQLRejectsPlaintextBeforePermit(t *testing.T) {
+	local, cli := net.Pipe()
+	defer local.Close()
+	defer cli.Close()
+	go local.Write([]byte{0, 0, 0, 16, 0, 3, 0, 0})
+	provider := func(context.Context) (*Permit, error) {
+		t.Fatal("plaintext connection requested a permit")
+		return nil, nil
+	}
+	if err := forwardWithDialer(context.Background(), cli, provider, nil, nil, &Permit{}); err == nil {
+		t.Fatal("plaintext startup accepted")
 	}
 }

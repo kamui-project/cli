@@ -261,8 +261,14 @@ against the development environment.
 
 ### Local database TLS
 
-Database listeners require TLS. `kamui db connect` configures psql with
-`sslmode=verify-full` and the local CA automatically. For GUI connections, use
+`kamui db connect` configures psql with `sslmode=verify-full`. For managed
+CloudNativePG databases, psql verifies the database name and CA from the
+access permit over a dedicated loopback tunnel. TLS runs directly to PostgreSQL
+so SCRAM channel binding sees the database certificate. This path does not
+reuse the daemon. PgCat connections continue to use the local CA.
+
+The GUI daemon terminates TLS locally and does not support end-to-end SCRAM
+channel binding. For GUI connections to PgCat, use
 host `127.0.0.1`, the port shown by `kamui db daemon status`, and **verify-full**
 with the CA file printed by `kamui db daemon start` (normally
 `~/.kamui/db-local-ca.pem`). Enabling encryption without certificate verification
