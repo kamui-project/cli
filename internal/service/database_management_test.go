@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/kamui-project/kamui-cli/internal/api"
 	"github.com/kamui-project/kamui-cli/internal/config"
+	"github.com/kamui-project/kamui-cli/internal/dbaccess"
+	"github.com/kamui-project/kamui-cli/internal/localtls"
 	iface "github.com/kamui-project/kamui-cli/internal/service/interface"
 )
 
@@ -178,5 +181,51 @@ func TestDatabaseCreateRejectsInvalidInputBeforeHTTP(t *testing.T) {
 	}
 	if requests != 0 {
 		t.Fatal("request made after auth failure")
+	}
+}
+
+func TestDaemonCollectsCNPGAndPgCatWithoutTokens(t *testing.T) {
+	name := "pg-" + dbManagementID + "-rw." + dbManagementProject + ".svc"
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KAMUI_CONFIG_DIR", dir)
+	identity, err := localtls.LoadOrCreate(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := os.ReadFile(identity.CertificateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := databaseManagementService(t, func(w http.ResponseWriter, r *http.Request) {
+		var data any
+		switch r.URL.Path {
+		case "/api/projects":
+			data = []iface.Project{{ID: dbManagementProject, Name: "project"}}
+		case "/api/projects/" + dbManagementProject:
+			data = iface.Project{ID: dbManagementProject, Databases: []iface.Database{{ID: dbManagementID, Name: "cnpg"}, {ID: dbManagementOther, Name: "pgcat"}}}
+		case "/api/database/" + dbManagementID + "/access-permit", "/api/database/" + dbManagementOther + "/access-permit":
+			host := name
+			if strings.Contains(r.URL.Path, dbManagementOther) {
+				host = "pgcat-" + dbManagementProject + ".tokyo-1.db.internal"
+			}
+			data = dbaccess.Permit{Endpoint: "https://gateway.test/connect/tokyo-1/" + dbManagementProject, Token: "fixture-permit", ExpiresAt: time.Now().Add(5 * time.Minute), TLSServerName: host, TLSCACert: string(ca)}
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		json.NewEncoder(w).Encode(data)
+	})
+	svc.projectService = NewProjectService(svc.configManager, svc.authService)
+	tunnels, err := svc.collectTunnels(context.Background())
+	if err != nil || len(tunnels) != 2 || tunnels[0].DirectTLS == nil || tunnels[0].DirectTLS.TLSServerName != name || tunnels[1].DirectTLS != nil {
+		t.Fatalf("wrong tunnel selection: %v", err)
+	}
+	launch, err := json.Marshal(tunnels)
+	if err != nil || strings.Contains(string(launch), "fixture-permit") {
+		t.Fatal("invalid daemon startup metadata")
 	}
 }

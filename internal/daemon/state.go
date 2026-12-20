@@ -31,6 +31,8 @@ type Entry struct {
 	DatabaseID     string `json:"database_id"`
 	LocalPort      int    `json:"local_port"`
 	RemoteHost     string `json:"remote_host"`
+	TLSServerName  string `json:"tls_server_name,omitempty"`
+	TLSCAFile      string `json:"tls_ca_file,omitempty"`
 	CloudflaredPID int    `json:"cloudflared_pid"`
 }
 

@@ -94,7 +94,7 @@ func (s *databaseService) Connect(ctx context.Context, projectAndDB string) erro
 	var caFile string
 	var port int
 	var localTLS *tls.Config
-	cnpg := target.TLSServerName == "pg-"+db.ID+"-rw."+project.ID+".svc"
+	cnpg := isCNPG(target, project.ID, db.ID)
 	if cnpg {
 		// A split TLS session presents the wrong certificate to SCRAM-PLUS.
 		// Use a dedicated listener even when a local daemon is running.
@@ -130,7 +130,7 @@ func (s *databaseService) Connect(ctx context.Context, projectAndDB string) erro
 		go func() {
 			report := func(err error) { fmt.Fprintln(os.Stderr, err) }
 			if cnpg {
-				done <- dbaccess.ServePSQL(tunnelCtx, listener, provider, target, report)
+				done <- dbaccess.ServeDirectTLS(tunnelCtx, listener, provider, target.Target(), report)
 			} else {
 				done <- dbaccess.Serve(tunnelCtx, listener, provider, localTLS, report)
 			}
@@ -211,11 +211,24 @@ func (s *databaseService) DaemonStart(ctx context.Context) error {
 	for time.Now().Before(deadline) {
 		if st, _ := daemon.ReadState(); st != nil && st.DaemonPID == pid && st.Transport == daemon.Transport && len(st.Entries) == len(tunnels) {
 			fmt.Fprintf(os.Stderr, "✓ kamui db daemon started (pid %d). Run `kamui db daemon status` to see ports.\n", pid)
-			identity, err := localtls.LoadOrCreate(ctx)
-			if err != nil {
-				return err
+			var cnpg, pgcat bool
+			for _, entry := range st.Entries {
+				if entry.TLSServerName != "" {
+					cnpg = true
+				} else {
+					pgcat = true
+				}
 			}
-			fmt.Fprintf(os.Stderr, "GUI TLS: use verify-full with CA file %s\n", identity.CertificateFile)
+			if pgcat {
+				identity, err := localtls.LoadOrCreate(ctx)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(os.Stderr, "PgCat: use verify-full with CA file %s\n", identity.CertificateFile)
+			}
+			if cnpg {
+				fmt.Fprintln(os.Stderr, "CNPG: use verify-full with the host and CA file shown by kamui db daemon status.")
+			}
 			return nil
 		}
 		if !daemon.IsAlive(pid) {
@@ -243,6 +256,8 @@ func (s *databaseService) DaemonStatus(_ context.Context) ([]iface.DaemonEntry, 
 			DatabaseName:   e.DatabaseName,
 			DatabaseID:     e.DatabaseID,
 			LocalPort:      e.LocalPort,
+			TLSServerName:  e.TLSServerName,
+			TLSCAFile:      e.TLSCAFile,
 			CloudflaredPID: e.CloudflaredPID,
 			Alive:          daemon.IsAlive(e.CloudflaredPID),
 		})
@@ -266,6 +281,10 @@ func (s *databaseService) DaemonStop(_ context.Context) error {
 	_ = daemon.RemoveState()
 	fmt.Fprintf(os.Stderr, "✓ kamui db daemon stopped (was pid %d).\n", pid)
 	return nil
+}
+
+func isCNPG(p *dbaccess.Permit, projectID, databaseID string) bool {
+	return p.TLSServerName == "pg-"+databaseID+"-rw."+projectID+".svc"
 }
 
 // collectTunnels uses the permit API to find authorized databases without
@@ -308,13 +327,20 @@ func (s *databaseService) collectTunnels(ctx context.Context) ([]daemon.Tunnel, 
 				fmt.Fprintf(os.Stderr, "warning: %s/%s skipped: %v\n", p.Name, db.Name, err)
 				continue
 			}
-			out = append(out, daemon.Tunnel{
+			tunnel := daemon.Tunnel{
 				ProjectName:  p.Name,
 				DatabaseName: db.Name,
 				DatabaseID:   db.ID,
 				LocalPort:    portcalc.Port(db.ID),
 				RemoteHost:   permit.Endpoint,
-			})
+			}
+			if isCNPG(permit, p.ID, db.ID) {
+				target := permit.Target()
+				tunnel.DirectTLS = &target
+			} else if strings.HasPrefix(permit.TLSServerName, "pg-") {
+				return nil, errors.New("managed database TLS name does not match project and database")
+			}
+			out = append(out, tunnel)
 		}
 	}
 	return out, nil

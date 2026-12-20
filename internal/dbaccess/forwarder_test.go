@@ -268,7 +268,8 @@ func TestPSQLUsesDatabaseCertificate(t *testing.T) {
 	provider := func(context.Context) (*Permit, error) { return target, nil }
 	go func() {
 		defer cli.Close()
-		forwardWithDialer(ctx, cli, provider, dialer, nil, target)
+		identity := target.Target()
+		forwardWithDialer(ctx, cli, provider, dialer, nil, &identity)
 	}()
 	if _, err := local.Write([]byte{0, 0, 0, 8, 4, 210, 22, 47}); err != nil {
 		t.Fatal(err)
@@ -300,7 +301,29 @@ func TestPSQLRejectsPlaintextBeforePermit(t *testing.T) {
 		t.Fatal("plaintext connection requested a permit")
 		return nil, nil
 	}
-	if err := forwardWithDialer(context.Background(), cli, provider, nil, nil, &Permit{}); err == nil {
+	if err := forwardWithDialer(context.Background(), cli, provider, nil, nil, &Target{}); err == nil {
 		t.Fatal("plaintext startup accepted")
+	}
+}
+
+func TestDirectTLSRejectsChangedTarget(t *testing.T) {
+	cert, ca := testCertificate(t)
+	server, dialer, accepted, _ := testTransport(t, cert)
+	p := permitFor(server, ca)
+	for _, change := range []func(*Target){
+		func(v *Target) { v.Endpoint += "/other" },
+		func(v *Target) { v.TLSServerName = "different.db.test" },
+		func(v *Target) { v.TLSCACert = "changed" },
+	} {
+		target := p.Target()
+		change(&target)
+		local, cli := net.Pipe()
+		go local.Write([]byte{0, 0, 0, 8, 4, 210, 22, 47})
+		err := forwardWithDialer(context.Background(), cli, func(context.Context) (*Permit, error) { return p, nil }, dialer, nil, &target)
+		local.Close()
+		cli.Close()
+		if err == nil || !strings.Contains(err.Error(), "target changed") || accepted.Load() != 0 {
+			t.Fatalf("changed target should fail before dialing: %v", err)
+		}
 	}
 }

@@ -29,6 +29,8 @@ type DaemonEntry struct {
 	DatabaseName   string `json:"database_name"`
 	DatabaseID     string `json:"database_id"`
 	LocalPort      int    `json:"local_port"`
+	TLSServerName  string `json:"tls_server_name,omitempty"`
+	TLSCAFile      string `json:"tls_ca_file,omitempty"`
 	CloudflaredPID int    `json:"cloudflared_pid"`
 	Alive          bool   `json:"alive"`
 }

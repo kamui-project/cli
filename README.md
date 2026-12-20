@@ -227,8 +227,8 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## Database connections
 
-On the database feature branch, the existing commands use short-lived access
-permits and a verified TLS connection to the database proxy:
+Once external access is enabled, these commands use short-lived access
+permits and verified TLS:
 
 ```sh
 kamui db connect myproject/mydb
@@ -237,13 +237,10 @@ kamui db daemon status
 kamui db daemon stop
 ```
 
-`connect` runs psql. The daemon keeps the usual per-database local ports for
-TablePlus, DBeaver, pgAdmin and other clients. Connect to `127.0.0.1` with
-SSL mode **verify-full** and the local CA file printed by `kamui db daemon start`.
-The CLI generates the local certificate and CA file automatically. It also
-requires and verifies TLS from your computer to the database proxy before
-forwarding database credentials. The authenticated API supplies the expected
-proxy name and public CA certificate. No cloudflared installation is required.
+`connect` runs psql. The daemon listens on a fixed loopback port per
+database. Start it again after enabling a new database or changing the
+database CA. Restarting disconnects existing daemon sessions. Use
+`kamui db daemon status` to find the port and TLS settings for each database.
 
 Permits renew while a SQL connection is open, without recreating that connection.
 If renewal is rejected or unavailable, the connection closes at its current permit
@@ -267,12 +264,25 @@ access permit over a dedicated loopback tunnel. TLS runs directly to PostgreSQL
 so SCRAM channel binding sees the database certificate. This path does not
 reuse the daemon. PgCat connections continue to use the local CA.
 
-The GUI daemon terminates TLS locally and does not support end-to-end SCRAM
-channel binding. For GUI connections to PgCat, use
-host `127.0.0.1`, the port shown by `kamui db daemon status`, and **verify-full**
-with the CA file printed by `kamui db daemon start` (normally
-`~/.kamui/db-local-ca.pem`). Enabling encryption without certificate verification
-does not authenticate the local listener.
+For **CNPG (EBS)**, the daemon also forwards TLS directly to PostgreSQL.
+Use the port, `host` and `sslrootcert` shown for that database by
+`kamui db daemon status` (JSON fields `local_port`, `tls_server_name` and
+`tls_ca_file`). The client must verify the database hostname while connecting
+to the loopback address. For example, with libpq:
+
+```sh
+psql "host=<TLS host> hostaddr=127.0.0.1 port=<port> dbname=app user=app_external sslmode=verify-full sslrootcert='<CA path>' channel_binding=require"
+```
+
+Enter the external password when prompted. GUI clients need separate settings
+for the TLS name and network address, or local name resolution that maps that
+exact hostname to 127.0.0.1. The CLI does not edit DNS or hosts files.
+If the client cannot do this, use `kamui db connect` instead.
+
+For **PgCat (Aurora)**, keep host `127.0.0.1`, the port shown by
+`kamui db daemon status`, and **verify-full** with the local CA printed by
+`kamui db daemon start` (normally `~/.kamui/db-local-ca.pem`). The daemon
+verifies a second TLS connection to PgCat.
 
 The config directory must be private (mode 0700); identity and CA files use
 0600. Never share `db-local-identity.pem`, which contains the private key.

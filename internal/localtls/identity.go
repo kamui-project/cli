@@ -19,6 +19,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"time"
 )
 
@@ -148,3 +149,31 @@ func atomicWrite(path string, body []byte) error {
 	}
 	return os.Rename(f.Name(), path)
 }
+
+// DatabaseCA publishes only public certificates next to the local identity.
+// Use a separate file per DB so clients never trust a different tenant's CA.
+func (i *Identity) DatabaseCA(id, bundle string) (string, error) {
+	if !databaseID.MatchString(id) {
+		return "", errors.New("invalid database ID for TLS CA")
+	}
+	var public []byte
+	for rest := bytes.TrimSpace([]byte(bundle)); len(rest) != 0; {
+		block, next := pem.Decode(rest)
+		if block == nil || block.Type != "CERTIFICATE" {
+			return "", errors.New("invalid database CA bundle")
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil || !cert.IsCA {
+			return "", errors.New("invalid database CA certificate")
+		}
+		public = append(public, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})...)
+		rest = bytes.TrimSpace(next)
+	}
+	if len(public) == 0 {
+		return "", errors.New("empty database CA bundle")
+	}
+	path := filepath.Join(filepath.Dir(i.CertificateFile), "db-"+id+"-ca.pem")
+	return path, atomicWrite(path, public)
+}
+
+var databaseID = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
