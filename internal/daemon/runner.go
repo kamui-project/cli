@@ -107,10 +107,11 @@ func Run(ctx context.Context, tunnels []Tunnel, provider func(string) dbaccess.P
 }
 
 // LaunchDetached starts the kamui binary again (this same executable) with
-// KAMUI_DB_DAEMON=1 set, redirecting its stdio to ~/.kamui/db-daemon.log.
+// KAMUI_DB_DAEMON=1 set, redirecting stdout and stderr to ~/.kamui/db-daemon.log.
 // Returns the daemon PID.
 //
-// Only listener metadata is passed to the child via environment variables.
+// Listener metadata, including per-database CAs, can exceed the OS limit
+// for an environment variable. Pass it through the child's stdin instead.
 // Permits are obtained by the child and remain in memory.
 func LaunchDetached(tunnelsJSON string) (int, error) {
 	exe, err := os.Executable()
@@ -128,13 +129,10 @@ func LaunchDetached(tunnelsJSON string) (int, error) {
 	defer logF.Close()
 
 	cmd := exec.Command(exe)
-	cmd.Stdin = nil
+	cmd.Stdin = strings.NewReader(tunnelsJSON)
 	cmd.Stdout = logF
 	cmd.Stderr = logF
-	cmd.Env = append(os.Environ(),
-		"KAMUI_DB_DAEMON=1",
-		"KAMUI_DB_DAEMON_TUNNELS="+tunnelsJSON,
-	)
+	cmd.Env = append(os.Environ(), "KAMUI_DB_DAEMON=1")
 	cmd.SysProcAttr = detachSysProcAttr()
 	if err := cmd.Start(); err != nil {
 		return 0, fmt.Errorf("cannot launch daemon: %w", err)
