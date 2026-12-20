@@ -31,13 +31,13 @@ func main() {
 }
 
 // runDaemon is invoked when this binary is re-exec'd by `db daemon start`.
-// It reads tunnel config from env vars and runs the long-lived loop.
+// It reads tunnel config from the parent through stdin and runs the long-lived loop.
 func runDaemon() int {
-	tunnelsJSON := os.Getenv("KAMUI_DB_DAEMON_TUNNELS")
-
 	var tunnels []daemon.Tunnel
-	if err := json.Unmarshal([]byte(tunnelsJSON), &tunnels); err != nil {
-		fmt.Fprintf(os.Stderr, "[daemon] invalid KAMUI_DB_DAEMON_TUNNELS: %v\n", err)
+	err := json.NewDecoder(os.Stdin).Decode(&tunnels)
+	_ = os.Stdin.Close()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[daemon] invalid tunnel configuration: %v\n", err)
 		return 2
 	}
 

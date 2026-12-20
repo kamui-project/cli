@@ -24,6 +24,7 @@ type Tunnel struct {
 	DatabaseID   string
 	LocalPort    int
 	RemoteHost   string
+	DirectTLS    *dbaccess.Target `json:",omitempty"`
 }
 
 // Run hosts listeners in this process; no shared service token or child proxy.
@@ -59,10 +60,18 @@ func Run(ctx context.Context, tunnels []Tunnel, provider func(string) dbaccess.P
 			return fmt.Errorf("cannot listen for %s/%s: %w", t.ProjectName, t.DatabaseName, err)
 		}
 		listeners = append(listeners, listener)
-		state.Entries = append(state.Entries, Entry{
+		entry := Entry{
 			ProjectName: t.ProjectName, DatabaseName: t.DatabaseName, DatabaseID: t.DatabaseID,
 			LocalPort: t.LocalPort, RemoteHost: t.RemoteHost, CloudflaredPID: os.Getpid(),
-		})
+		}
+		if t.DirectTLS != nil {
+			entry.TLSServerName = t.DirectTLS.TLSServerName
+			entry.TLSCAFile, err = identity.DatabaseCA(t.DatabaseID, t.DirectTLS.TLSCACert)
+			if err != nil {
+				return err
+			}
+		}
+		state.Entries = append(state.Entries, entry)
 	}
 	if err := WritePID(os.Getpid()); err != nil {
 		return err
@@ -79,9 +88,14 @@ func Run(ctx context.Context, tunnels []Tunnel, provider func(string) dbaccess.P
 		wg.Add(1)
 		go func(listener net.Listener, t Tunnel) {
 			defer wg.Done()
-			errs <- dbaccess.Serve(ctx, listener, provide, identity.ServerConfig, func(err error) {
+			report := func(err error) {
 				fmt.Fprintf(os.Stderr, "[daemon] %s/%s: %v\n", t.ProjectName, t.DatabaseName, err)
-			})
+			}
+			if t.DirectTLS != nil {
+				errs <- dbaccess.ServeDirectTLS(ctx, listener, provide, *t.DirectTLS, report)
+			} else {
+				errs <- dbaccess.Serve(ctx, listener, provide, identity.ServerConfig, report)
+			}
 		}(listener, t)
 	}
 	select {
@@ -93,10 +107,11 @@ func Run(ctx context.Context, tunnels []Tunnel, provider func(string) dbaccess.P
 }
 
 // LaunchDetached starts the kamui binary again (this same executable) with
-// KAMUI_DB_DAEMON=1 set, redirecting its stdio to ~/.kamui/db-daemon.log.
+// KAMUI_DB_DAEMON=1 set, redirecting stdout and stderr to ~/.kamui/db-daemon.log.
 // Returns the daemon PID.
 //
-// Only listener metadata is passed to the child via environment variables.
+// Listener metadata, including per-database CAs, can exceed the OS limit
+// for an environment variable. Pass it through the child's stdin instead.
 // Permits are obtained by the child and remain in memory.
 func LaunchDetached(tunnelsJSON string) (int, error) {
 	exe, err := os.Executable()
@@ -114,13 +129,10 @@ func LaunchDetached(tunnelsJSON string) (int, error) {
 	defer logF.Close()
 
 	cmd := exec.Command(exe)
-	cmd.Stdin = nil
+	cmd.Stdin = strings.NewReader(tunnelsJSON)
 	cmd.Stdout = logF
 	cmd.Stderr = logF
-	cmd.Env = append(os.Environ(),
-		"KAMUI_DB_DAEMON=1",
-		"KAMUI_DB_DAEMON_TUNNELS="+tunnelsJSON,
-	)
+	cmd.Env = append(os.Environ(), "KAMUI_DB_DAEMON=1")
 	cmd.SysProcAttr = detachSysProcAttr()
 	if err := cmd.Start(); err != nil {
 		return 0, fmt.Errorf("cannot launch daemon: %w", err)

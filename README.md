@@ -227,8 +227,8 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## Database connections
 
-On the database feature branch, the existing commands use short-lived access
-permits and a verified TLS connection to the database proxy:
+Once external access is enabled, these commands use short-lived access
+permits and verified TLS:
 
 ```sh
 kamui db connect myproject/mydb
@@ -237,13 +237,10 @@ kamui db daemon status
 kamui db daemon stop
 ```
 
-`connect` runs psql. The daemon keeps the usual per-database local ports for
-TablePlus, DBeaver, pgAdmin and other clients. Connect to `127.0.0.1` with
-SSL mode **verify-full** and the local CA file printed by `kamui db daemon start`.
-The CLI generates the local certificate and CA file automatically. It also
-requires and verifies TLS from your computer to the database proxy before
-forwarding database credentials. The authenticated API supplies the expected
-proxy name and public CA certificate. No cloudflared installation is required.
+`connect` runs psql. The daemon listens on a fixed loopback port per
+database. Start it again after enabling a new database or changing the
+database CA. Restarting disconnects existing daemon sessions. Use
+`kamui db daemon status` to find the port and TLS settings for each database.
 
 Permits renew while a SQL connection is open, without recreating that connection.
 If renewal is rejected or unavailable, the connection closes at its current permit
@@ -256,17 +253,30 @@ to an absolute directory before login and before every CLI/daemon command. The
 default remains `~/.kamui`. Use separate directories for different API environments;
 configure `api_url` in that directory's `config.json` before logging in.
 
-TLS, permit renewal, daemon and PostgreSQL connectivity have been verified
-against the development environment.
-
 ### Local database TLS
 
-Database listeners require TLS. `kamui db connect` configures psql with
-`sslmode=verify-full` and the local CA automatically. For GUI connections, use
-host `127.0.0.1`, the port shown by `kamui db daemon status`, and **verify-full**
-with the CA file printed by `kamui db daemon start` (normally
-`~/.kamui/db-local-ca.pem`). Enabling encryption without certificate verification
-does not authenticate the local listener.
+`kamui db connect` configures psql to verify the server certificate and
+hostname automatically. For a GUI or a separate psql session, run
+`kamui db daemon status` and use the local port for your database.
+Set `sslmode=verify-full` in your client.
+
+- If the entry lists a `host` and `sslrootcert`, copy both values and set
+  `hostaddr=127.0.0.1`. Your client connects to the local port and verifies
+  the server certificate against the displayed hostname.
+- Otherwise, use `host=127.0.0.1` and the CA file printed by
+  `kamui db daemon start` (normally `~/.kamui/db-local-ca.pem`).
+
+The corresponding JSON fields are `local_port`, `tls_server_name` and
+`tls_ca_file`. For a database with a TLS hostname, for example, run:
+
+```sh
+psql "host=<TLS host> hostaddr=127.0.0.1 port=<port> dbname=app user=app_external sslmode=verify-full sslrootcert='<CA path>' channel_binding=require"
+```
+
+Enter the external password when prompted. If your GUI cannot set the TLS
+hostname separately from the network address, use `kamui db connect` or
+configure local name resolution for that exact hostname. The CLI does not
+edit DNS or hosts files.
 
 The config directory must be private (mode 0700); identity and CA files use
 0600. Never share `db-local-identity.pem`, which contains the private key.

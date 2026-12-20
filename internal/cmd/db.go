@@ -26,7 +26,7 @@ func NewDbCommand(root *RootCommand) *DbCommand {
 		Use:   "db",
 		Short: "Manage databases and connect to Kamui-managed PostgreSQL",
 		Long: `Manage databases with create/list/get/delete using --project (name or ID).
-Connect to Kamui Pro/Aurora databases via Cloudflare Tunnel + Access.
+Connect to PostgreSQL databases with external access enabled.
 
 Two modes are supported:
   - kamui db connect <project>/<db>     One-shot psql session
@@ -105,9 +105,10 @@ func NewDbDaemonCommand(parent *DbCommand) *DbDaemonCommand {
 		Short: "Manage the persistent kamui db tunnel daemon",
 		Long: `The daemon maintains a local listener for each accessible database so GUI
 tools (TablePlus, DBeaver, pgAdmin) can connect to 127.0.0.1:<port>.
-Require SSL with server certificate verification in the GUI. Use the CA file
-printed by daemon start (db-local-ca.pem) with host 127.0.0.1. The CLI also
-verifies upstream TLS and renews access permits automatically.`,
+Use verify-full. If daemon status lists a TLS host and CA file, use those
+with hostaddr=127.0.0.1. Otherwise use host 127.0.0.1 and the CA file
+printed by daemon start.
+The CLI renews access permits automatically.`,
 	}
 	d.startCmd = NewDbDaemonStartCommand(d)
 	d.statusCmd = NewDbDaemonStatusCommand(d)
@@ -196,6 +197,11 @@ func (c *DbDaemonStatusCommand) Run(cmd *cobra.Command, args []string) error {
 		})
 	}
 	printTable(os.Stdout, "", []string{"PROJECT", "DATABASE", "LOCAL_PORT", "PID", "ALIVE"}, rows)
+	for _, e := range entries {
+		if e.TLSServerName != "" {
+			fmt.Printf("\n%s/%s (verify-full)\n  hostaddr: 127.0.0.1\n  host: %s\n  sslrootcert: %s\n", e.ProjectName, e.DatabaseName, e.TLSServerName, e.TLSCAFile)
+		}
+	}
 	return nil
 }
 

@@ -386,17 +386,15 @@ func (c *Client) DeletePAT(ctx context.Context, id string) error {
 	return c.Delete(ctx, "/api/tokens/"+id, nil)
 }
 
-// CliServiceToken is the Cloudflare Access Service Token used by the CLI to
-// pass through CF Edge before reaching the Aurora tunnel.
+// CliServiceToken contains credentials for the legacy database tunnel.
 type CliServiceToken struct {
 	ClientID     string `json:"client_id"`
 	ClientSecret string `json:"client_secret"`
 	Hostname     string `json:"hostname"`
 }
 
-// DatabaseExternalConnection is the connection info clients use to reach a
-// database via the Cloudflare Tunnel + Access path. Password is the plaintext
-// of the `_external` PostgreSQL role (decrypted from dashboard-backend's store).
+// DatabaseExternalConnection contains the connection details and password
+// for the external PostgreSQL user.
 type DatabaseExternalConnection struct {
 	Host       string `json:"host"`
 	Port       int    `json:"port"`

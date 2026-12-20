@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -83,19 +85,41 @@ func (s *databaseService) Connect(ctx context.Context, projectAndDB string) erro
 		return fmt.Errorf("failed to get external connection info: %w", err)
 	}
 
-	identity, err := localtls.LoadOrCreate(ctx)
+	provider := NewDatabasePermitProvider(s.configManager, s.authService, db.ID)
+	target, err := provider(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("database access unavailable: %w", err)
 	}
-	// Reuse the daemon listener for this database when it is available.
+	host := "127.0.0.1"
+	var caFile string
 	var port int
-	if entry := findDaemonEntryForDB(db.ID); entry != nil && daemon.IsAlive(entry.CloudflaredPID) {
-		port = entry.LocalPort
-	} else {
-		provider := NewDatabasePermitProvider(s.configManager, s.authService, db.ID)
-		if _, err := provider(ctx); err != nil {
-			return fmt.Errorf("database access unavailable: %w", err)
+	var localTLS *tls.Config
+	directTLS := usesDatabaseTLS(target, project.ID, db.ID)
+	if directTLS {
+		// A split TLS session presents the wrong certificate to SCRAM-PLUS.
+		// Use a dedicated listener even when a local daemon is running.
+		dir, err := os.MkdirTemp("", "kamui-db-ca-*")
+		if err != nil {
+			return err
 		}
+		defer os.RemoveAll(dir)
+		host = target.TLSServerName
+		caFile = filepath.Join(dir, "ca.pem")
+		if err := os.WriteFile(caFile, []byte(target.TLSCACert), 0600); err != nil {
+			return err
+		}
+	} else {
+		identity, err := localtls.LoadOrCreate(ctx)
+		if err != nil {
+			return err
+		}
+		caFile = identity.CertificateFile
+		if entry := findDaemonEntryForDB(db.ID); entry != nil && daemon.IsAlive(entry.CloudflaredPID) {
+			port = entry.LocalPort
+		}
+		localTLS = identity.ServerConfig
+	}
+	if port == 0 {
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			return err
@@ -104,7 +128,12 @@ func (s *databaseService) Connect(ctx context.Context, projectAndDB string) erro
 		tunnelCtx, cancel := context.WithCancel(ctx)
 		done := make(chan error, 1)
 		go func() {
-			done <- dbaccess.Serve(tunnelCtx, listener, provider, identity.ServerConfig, func(err error) { fmt.Fprintln(os.Stderr, err) })
+			report := func(err error) { fmt.Fprintln(os.Stderr, err) }
+			if directTLS {
+				done <- dbaccess.ServeDirectTLS(tunnelCtx, listener, provider, target.Target(), report)
+			} else {
+				done <- dbaccess.Serve(tunnelCtx, listener, provider, localTLS, report)
+			}
 		}()
 		defer func() { cancel(); listener.Close(); <-done }()
 	}
@@ -121,15 +150,15 @@ func (s *databaseService) Connect(ctx context.Context, projectAndDB string) erro
 			"(macOS: `brew install libpq && brew link --force libpq`, Linux: `apt install postgresql-client`)")
 	}
 	psqlCmd := exec.CommandContext(ctx, psql,
-		"-h", "127.0.0.1",
+		"-h", host,
 		"-p", fmt.Sprintf("%d", port),
 		"-U", conn.User,
-		"-d", "dbname="+quoteLibpqParameter(conn.Database)+" hostaddr=127.0.0.1 sslmode=verify-full sslrootcert="+quoteLibpqParameter(identity.CertificateFile)+" gssencmode=disable",
+		"-d", "dbname="+quoteLibpqParameter(conn.Database)+" hostaddr=127.0.0.1 sslmode=verify-full sslrootcert="+quoteLibpqParameter(caFile)+" gssencmode=disable",
 	)
 	psqlCmd.Stdin = os.Stdin
 	psqlCmd.Stdout = os.Stdout
 	psqlCmd.Stderr = os.Stderr
-	psqlCmd.Env = append(os.Environ(), "PGPASSWORD="+conn.Password, "PGSSLMODE=verify-full", "PGSSLROOTCERT="+identity.CertificateFile, "PGGSSENCMODE=disable")
+	psqlCmd.Env = append(os.Environ(), "PGPASSWORD="+conn.Password, "PGSSLMODE=verify-full", "PGSSLROOTCERT="+caFile, "PGGSSENCMODE=disable")
 
 	fmt.Fprintf(os.Stderr, "Opening %s/%s as %s. Type \\q to exit.\n", project.Name, db.Name, conn.User)
 	return psqlCmd.Run()
@@ -182,11 +211,24 @@ func (s *databaseService) DaemonStart(ctx context.Context) error {
 	for time.Now().Before(deadline) {
 		if st, _ := daemon.ReadState(); st != nil && st.DaemonPID == pid && st.Transport == daemon.Transport && len(st.Entries) == len(tunnels) {
 			fmt.Fprintf(os.Stderr, "✓ kamui db daemon started (pid %d). Run `kamui db daemon status` to see ports.\n", pid)
-			identity, err := localtls.LoadOrCreate(ctx)
-			if err != nil {
-				return err
+			var directTLS, localTLS bool
+			for _, entry := range st.Entries {
+				if entry.TLSServerName != "" {
+					directTLS = true
+				} else {
+					localTLS = true
+				}
 			}
-			fmt.Fprintf(os.Stderr, "GUI TLS: use verify-full with CA file %s\n", identity.CertificateFile)
+			if localTLS {
+				identity, err := localtls.LoadOrCreate(ctx)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(os.Stderr, "For connections using host 127.0.0.1, use verify-full with CA file %s\n", identity.CertificateFile)
+			}
+			if directTLS {
+				fmt.Fprintln(os.Stderr, "For connections with a TLS hostname, use verify-full with the host and CA file shown by kamui db daemon status.")
+			}
 			return nil
 		}
 		if !daemon.IsAlive(pid) {
@@ -214,6 +256,8 @@ func (s *databaseService) DaemonStatus(_ context.Context) ([]iface.DaemonEntry, 
 			DatabaseName:   e.DatabaseName,
 			DatabaseID:     e.DatabaseID,
 			LocalPort:      e.LocalPort,
+			TLSServerName:  e.TLSServerName,
+			TLSCAFile:      e.TLSCAFile,
 			CloudflaredPID: e.CloudflaredPID,
 			Alive:          daemon.IsAlive(e.CloudflaredPID),
 		})
@@ -237,6 +281,10 @@ func (s *databaseService) DaemonStop(_ context.Context) error {
 	_ = daemon.RemoveState()
 	fmt.Fprintf(os.Stderr, "✓ kamui db daemon stopped (was pid %d).\n", pid)
 	return nil
+}
+
+func usesDatabaseTLS(p *dbaccess.Permit, projectID, databaseID string) bool {
+	return p.TLSServerName == "pg-"+databaseID+"-rw."+projectID+".svc"
 }
 
 // collectTunnels uses the permit API to find authorized databases without
@@ -279,13 +327,20 @@ func (s *databaseService) collectTunnels(ctx context.Context) ([]daemon.Tunnel, 
 				fmt.Fprintf(os.Stderr, "warning: %s/%s skipped: %v\n", p.Name, db.Name, err)
 				continue
 			}
-			out = append(out, daemon.Tunnel{
+			tunnel := daemon.Tunnel{
 				ProjectName:  p.Name,
 				DatabaseName: db.Name,
 				DatabaseID:   db.ID,
 				LocalPort:    portcalc.Port(db.ID),
 				RemoteHost:   permit.Endpoint,
-			})
+			}
+			if usesDatabaseTLS(permit, p.ID, db.ID) {
+				target := permit.Target()
+				tunnel.DirectTLS = &target
+			} else if strings.HasPrefix(permit.TLSServerName, "pg-") {
+				return nil, errors.New("managed database TLS name does not match project and database")
+			}
+			out = append(out, tunnel)
 		}
 	}
 	return out, nil
