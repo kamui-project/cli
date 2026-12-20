@@ -1,5 +1,5 @@
-// Package dbaccess connects local PostgreSQL clients to a tenant's PgCat.
-// TLS runs from this CLI to PgCat, across the opaque WebSocket transport.
+// Package dbaccess connects local PostgreSQL clients to a tenant database.
+// The WebSocket transport carries TLS to PgCat or directly to PostgreSQL.
 package dbaccess
 
 import (
@@ -64,6 +64,19 @@ func Serve(ctx context.Context, listener net.Listener, provider Provider, localT
 	if localTLS == nil || len(localTLS.Certificates) == 0 {
 		return errors.New("verified local database TLS is required")
 	}
+	return serve(ctx, listener, provider, localTLS, nil, report)
+}
+
+// ServePSQL passes the TLS handshake through to the database. The caller
+// configures psql with verify-full and this exact target's name and CA.
+func ServePSQL(ctx context.Context, listener net.Listener, provider Provider, target *Permit, report func(error)) error {
+	if err := target.Validate(); err != nil {
+		return err
+	}
+	return serve(ctx, listener, provider, nil, target, report)
+}
+
+func serve(ctx context.Context, listener net.Listener, provider Provider, localTLS *tls.Config, target *Permit, report func(error)) error {
 	host, _, err := net.SplitHostPort(listener.Addr().String())
 	if err != nil || !net.ParseIP(host).IsLoopback() {
 		return errors.New("database listener must use a loopback address")
@@ -87,14 +100,14 @@ func Serve(ctx context.Context, listener net.Listener, provider Provider, localT
 		go func() {
 			defer sessions.Done()
 			defer local.Close()
-			if err := forwardWithDialer(ctx, local, provider, &websocket.Dialer{HandshakeTimeout: 10 * time.Second, Proxy: http.ProxyFromEnvironment}, localTLS); err != nil && ctx.Err() == nil && report != nil {
+			if err := forwardWithDialer(ctx, local, provider, &websocket.Dialer{HandshakeTimeout: 10 * time.Second, Proxy: http.ProxyFromEnvironment}, localTLS, target); err != nil && ctx.Err() == nil && report != nil {
 				report(err)
 			}
 		}()
 	}
 }
 
-func forwardWithDialer(ctx context.Context, local net.Conn, provider Provider, dialer *websocket.Dialer, localTLS *tls.Config) error {
+func forwardWithDialer(ctx context.Context, local net.Conn, provider Provider, dialer *websocket.Dialer, localTLS *tls.Config, target *Permit) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	rawLocal := local
@@ -105,6 +118,7 @@ func forwardWithDialer(ctx context.Context, local net.Conn, provider Provider, d
 	local.SetDeadline(time.Now().Add(10 * time.Second))
 	header := make([]byte, 8)
 	encrypted := false
+	passTLS := false
 	for attempt := 0; ; attempt++ {
 		if _, err := io.ReadFull(local, header); err != nil {
 			return nil
@@ -115,6 +129,10 @@ func forwardWithDialer(ctx context.Context, local net.Conn, provider Provider, d
 		}
 		if attempt >= 2 || encrypted {
 			return errors.New("too many local encryption requests")
+		}
+		if code == 80877103 && target != nil {
+			passTLS = true
+			break
 		}
 		if code == 80877103 && localTLS != nil {
 			if _, err := local.Write([]byte("S")); err != nil {
@@ -143,6 +161,9 @@ func forwardWithDialer(ctx context.Context, local net.Conn, provider Provider, d
 			return err
 		}
 	}
+	if target != nil && !passTLS && cancellation == nil {
+		return errors.New("psql must request PostgreSQL TLS")
+	}
 	if localTLS != nil && !encrypted && cancellation == nil {
 		return errors.New("local database connection requires TLS; configure verify-full with db-local-ca.pem")
 	}
@@ -158,6 +179,9 @@ func forwardWithDialer(ctx context.Context, local net.Conn, provider Provider, d
 	endpoint, tlsConfig, err := permit.validate()
 	if err != nil {
 		return err
+	}
+	if target != nil && !sameTarget(permit, target) {
+		return errors.New("database target changed; reconnect")
 	}
 	ws, response, err := dialer.DialContext(ctx, endpoint.String(), http.Header{"Authorization": {"Bearer " + permit.Token}})
 	if err != nil {
@@ -180,6 +204,28 @@ func forwardWithDialer(ctx context.Context, local net.Conn, provider Provider, d
 	if _, err := io.ReadFull(stream, answer[:]); err != nil || answer[0] != 'S' {
 		return errors.New("database does not support TLS")
 	}
+	relay := func(upstream io.ReadWriter) error {
+		stream.SetDeadline(time.Time{})
+		go renew(ctx, cancel, stream, permit, provider)
+		done := make(chan struct{}, 2)
+		go func() { io.Copy(upstream, local); done <- struct{}{} }()
+		go func() { io.Copy(local, upstream); done <- struct{}{} }()
+		<-done
+		cancel()
+		local.Close()
+		stream.Close()
+		<-done
+		return nil
+	}
+
+	if passTLS {
+		// Only acknowledge SSLRequest once the actual server accepts TLS.
+		// psql must see its certificate for SCRAM channel binding.
+		if _, err := local.Write(answer[:]); err != nil {
+			return err
+		}
+		return relay(stream)
+	}
 	upstream := tls.Client(stream, tlsConfig)
 	if err := upstream.HandshakeContext(ctx); err != nil {
 		return errors.New("database TLS verification failed")
@@ -198,16 +244,11 @@ func forwardWithDialer(ctx context.Context, local net.Conn, provider Provider, d
 	if _, err := upstream.Write(header); err != nil {
 		return err
 	}
-	go renew(ctx, cancel, stream, permit, provider)
-	done := make(chan struct{}, 2)
-	go func() { io.Copy(upstream, local); done <- struct{}{} }()
-	go func() { io.Copy(local, upstream); done <- struct{}{} }()
-	<-done
-	cancel()
-	local.Close()
-	ws.Close()
-	<-done
-	return nil
+	return relay(upstream)
+}
+
+func sameTarget(a, b *Permit) bool {
+	return a.Endpoint == b.Endpoint && a.TLSServerName == b.TLSServerName && a.TLSCACert == b.TLSCACert
 }
 
 func renew(ctx context.Context, cancel context.CancelFunc, stream *websocketStream, current *Permit, provider Provider) {
@@ -230,8 +271,7 @@ func renew(ctx context.Context, cancel context.CancelFunc, stream *websocketStre
 		if err == nil {
 			_, _, err = next.validate()
 		}
-		if err != nil || next.Endpoint != current.Endpoint || next.TLSServerName != current.TLSServerName ||
-			next.TLSCACert != current.TLSCACert || !next.ExpiresAt.After(current.ExpiresAt) {
+		if err != nil || !sameTarget(next, current) || !next.ExpiresAt.After(current.ExpiresAt) {
 			// No unbounded use of a revoked permit; the gateway also enforces
 			// this deadline independently of a cooperating client.
 			timer.Reset(max(time.Until(current.ExpiresAt), 0))
