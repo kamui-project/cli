@@ -252,14 +252,14 @@ func (s *databaseService) DaemonStatus(_ context.Context) ([]iface.DaemonEntry, 
 	out := make([]iface.DaemonEntry, 0, len(st.Entries))
 	for _, e := range st.Entries {
 		out = append(out, iface.DaemonEntry{
-			ProjectName:    e.ProjectName,
-			DatabaseName:   e.DatabaseName,
-			DatabaseID:     e.DatabaseID,
-			LocalPort:      e.LocalPort,
-			TLSServerName:  e.TLSServerName,
-			TLSCAFile:      e.TLSCAFile,
-			CloudflaredPID: e.CloudflaredPID,
-			Alive:          daemon.IsAlive(e.CloudflaredPID),
+			ProjectName:   e.ProjectName,
+			DatabaseName:  e.DatabaseName,
+			DatabaseID:    e.DatabaseID,
+			LocalPort:     e.LocalPort,
+			TLSServerName: e.TLSServerName,
+			TLSCAFile:     e.TLSCAFile,
+			PID:           e.CloudflaredPID,
+			Alive:         daemon.IsAlive(e.CloudflaredPID),
 		})
 	}
 	return out, nil

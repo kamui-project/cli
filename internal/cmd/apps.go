@@ -944,8 +944,8 @@ func NewAppsDeleteCommand(parent *AppsCommand) *AppsDeleteCommand {
 You can specify the app by name or ID. The command will search for
 a matching app across all your projects.
 
-WARNING: This action is irreversible. The application and all associated
-Kubernetes resources will be permanently deleted.
+WARNING: This action is irreversible. The app will be permanently deleted
+and its public URL will stop serving the app.
 
 Examples:
   kamui apps delete my-api
