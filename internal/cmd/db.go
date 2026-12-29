@@ -192,7 +192,7 @@ func (c *DbDaemonStatusCommand) Run(cmd *cobra.Command, args []string) error {
 			e.ProjectName,
 			e.DatabaseName,
 			fmt.Sprintf("%d", e.LocalPort),
-			fmt.Sprintf("%d", e.CloudflaredPID),
+			fmt.Sprintf("%d", e.PID),
 			alive,
 		})
 	}

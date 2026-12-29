@@ -64,8 +64,6 @@ type AppDetail struct {
 type CreateStaticAppInput struct {
 	ProjectID        string
 	AppName          string
-	Replicas         int
-	AppSpecType      string // nano, small, medium, large
 	DeployType       string // github
 	OrganizationName string
 	OwnerType        string // Organization or User
@@ -78,8 +76,6 @@ type CreateStaticAppInput struct {
 type UpdateStaticAppInput struct {
 	AppID            string
 	ProjectID        string
-	Replicas         int
-	AppSpecType      string
 	DeployType       string
 	OrganizationName string
 	OwnerType        string

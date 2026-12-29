@@ -25,14 +25,14 @@ type DatabaseExternalConnection struct {
 // DaemonEntry is one row of `kamui db daemon status`. Each entry corresponds
 // to a local listener for a specific database.
 type DaemonEntry struct {
-	ProjectName    string `json:"project_name"`
-	DatabaseName   string `json:"database_name"`
-	DatabaseID     string `json:"database_id"`
-	LocalPort      int    `json:"local_port"`
-	TLSServerName  string `json:"tls_server_name,omitempty"`
-	TLSCAFile      string `json:"tls_ca_file,omitempty"`
-	CloudflaredPID int    `json:"cloudflared_pid"`
-	Alive          bool   `json:"alive"`
+	ProjectName   string `json:"project_name"`
+	DatabaseName  string `json:"database_name"`
+	DatabaseID    string `json:"database_id"`
+	LocalPort     int    `json:"local_port"`
+	TLSServerName string `json:"tls_server_name,omitempty"`
+	TLSCAFile     string `json:"tls_ca_file,omitempty"`
+	PID           int    `json:"pid"`
+	Alive         bool   `json:"alive"`
 }
 
 // DatabaseService is the high-level CLI-side API for the `kamui db` command

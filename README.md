@@ -244,9 +244,8 @@ database CA. Restarting disconnects existing daemon sessions. Use
 
 Permits renew while a SQL connection is open, without recreating that connection.
 If renewal is rejected or unavailable, the connection closes at its current permit
-expiry. Failed SQL/transactions are not automatically replayed. The API and proxy
-must support this protocol; the CLI does not fall back to the shared access token.
-The legacy JSON field `cloudflared_pid` now identifies the listener's daemon process.
+expiry. Failed SQL/transactions are not automatically replayed. The `pid` field in
+`kamui db daemon status --output json` identifies the local listener process.
 
 To keep development credentials and daemon state separate, set `KAMUI_CONFIG_DIR`
 to an absolute directory before login and before every CLI/daemon command. The

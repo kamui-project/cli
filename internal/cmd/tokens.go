@@ -176,7 +176,7 @@ Examples:
   kamui tokens list -o json`,
 		RunE: l.Run,
 	}
-	l.cmd.Flags().BoolVar(&l.includeOAuth, "all", false, "Also show internal OAuth session tokens")
+	l.cmd.Flags().BoolVar(&l.includeOAuth, "all", false, "Also show OAuth session tokens")
 	return l
 }
 
@@ -269,7 +269,7 @@ func (d *TokensDeleteCommand) Run(cmd *cobra.Command, args []string) error {
 			fmt.Printf("  Name: %s\n", name)
 		}
 		if isOAuth {
-			fmt.Println("  ⚠️  This is an internal OAuth session token. Deleting it will")
+			fmt.Println("  ⚠️  This is an OAuth session token. Deleting it will")
 			fmt.Println("      log out the CLI process that owns it. Run 'kamui login' to recover.")
 		}
 

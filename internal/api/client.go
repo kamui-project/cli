@@ -310,8 +310,6 @@ func (c *Client) GetApp(ctx context.Context, appID string) (*AppDetailResponse, 
 type CreateStaticAppRequest struct {
 	AppName          string `json:"app_name"`
 	ProjectID        string `json:"project_id"`
-	Replicas         int    `json:"replicas"`
-	AppSpecType      string `json:"app_spec_type"`
 	DeployType       string `json:"deploy_type"`
 	OrganizationName string `json:"organization_name"`
 	OwnerType        string `json:"owner_type"`
