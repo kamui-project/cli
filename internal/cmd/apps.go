@@ -123,8 +123,8 @@ Examples:
 	c.cmd.Flags().StringVar(&c.setupCommand, "setup-command", "", "Build/setup command")
 	c.cmd.Flags().StringVar(&c.preCommand, "pre-command", "", "Pre-deploy command")
 	c.cmd.Flags().StringVar(&c.healthCheckEndpoint, "health-check", "", "Health check endpoint")
-	c.cmd.Flags().IntVar(&c.replicas, "replicas", 0, "Replica count")
-	c.cmd.Flags().StringVar(&c.appSpecType, "app-spec", "", "App spec type: nano, small, medium, large")
+	c.cmd.Flags().IntVar(&c.replicas, "replicas", 0, "Replica count (dynamic apps only)")
+	c.cmd.Flags().StringVar(&c.appSpecType, "app-spec", "", "Dynamic app spec: nano, small, medium, large")
 	c.cmd.Flags().StringVar(&c.databaseID, "database-id", "", "Database ID to attach")
 	c.cmd.Flags().StringArrayVar(&c.envVars, "env", nil, "Environment variable KEY=VALUE (repeatable)")
 	c.cmd.Flags().StringArrayVar(&c.buildEnv, "build-env", nil, "Build-time access for a registered --env key, KEY=true|false (repeatable; defaults to false)")
@@ -763,54 +763,12 @@ func (c *AppsCreateCommand) createStaticAppGitHub(cmd *cobra.Command, project if
 		return err
 	}
 
-	// App spec type - Free plan is limited to nano
-	var appSpecType string
-	if project.PlanType == "free" {
-		appSpecType = "nano"
-		fmt.Println("App spec: nano (Free plan)")
-	} else {
-		specTypes := []string{"Nano", "Small", "Medium", "Large"}
-		specTypeMap := map[string]string{
-			"Nano":   "nano",
-			"Small":  "small",
-			"Medium": "medium",
-			"Large":  "large",
-		}
-
-		var selectedSpecType string
-		if err := survey.AskOne(&survey.Select{
-			Message: "App spec (resource size):",
-			Options: specTypes,
-			Default: "Nano",
-		}, &selectedSpecType); err != nil {
-			return err
-		}
-		appSpecType = specTypeMap[selectedSpecType]
-	}
-
-	// Replicas
-	var replicasStr string
-	if err := survey.AskOne(&survey.Input{
-		Message: "Replicas:",
-		Default: "1",
-	}, &replicasStr); err != nil {
-		return err
-	}
-
-	var replicas int
-	fmt.Sscanf(replicasStr, "%d", &replicas)
-	if replicas < 1 {
-		replicas = 1
-	}
-
 	// Create the static app
 	fmt.Println("\nCreating static application...")
 
 	input := &iface.CreateStaticAppInput{
 		ProjectID:        project.ID,
 		AppName:          appName,
-		Replicas:         replicas,
-		AppSpecType:      appSpecType,
 		DeployType:       "github",
 		OrganizationName: owner,
 		OwnerType:        ownerType,

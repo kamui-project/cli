@@ -220,8 +220,6 @@ func (s *appService) CreateStaticApp(ctx context.Context, input *iface.CreateSta
 	req := &api.CreateStaticAppRequest{
 		AppName:          input.AppName,
 		ProjectID:        input.ProjectID,
-		Replicas:         input.Replicas,
-		AppSpecType:      input.AppSpecType,
 		DeployType:       input.DeployType,
 		OrganizationName: input.OrganizationName,
 		OwnerType:        input.OwnerType,
@@ -231,12 +229,6 @@ func (s *appService) CreateStaticApp(ctx context.Context, input *iface.CreateSta
 	}
 
 	// Set defaults
-	if req.Replicas == 0 {
-		req.Replicas = 1
-	}
-	if req.AppSpecType == "" {
-		req.AppSpecType = "nano"
-	}
 	if req.DeployType == "" {
 		req.DeployType = "github"
 	}
